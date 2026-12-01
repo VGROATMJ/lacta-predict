@@ -79,15 +79,52 @@
     return cow.sbId;
   }
 
+  // Satu baris daily_logs = kondisi sapi pada `tanggal` (format kolom = dataset v2).
+  async function pushLogEntry(cattleId, e) {
+    var vals = {
+      prev_milk_yield_l: e.prev,       // produksi susu yang diukur pada tanggal itu (L)
+      dmi_kg: e.dmi,                   // pakan bahan kering (kg)
+      suhu_c: e.suhu,                  // suhu kandang (°C)
+      kelembapan_pct: e.rh             // kelembaban kandang (%)
+    };
+    var tgl = e.tanggal || todayLocal();
+    try {
+      await sbFetch('daily_logs', 'POST', Object.assign({ cattle_id: cattleId, tanggal: tgl }, vals), 'return=minimal');
+    } catch (err) {
+      if (!/ 409:/.test(err.message)) throw err;
+      // Database memakai unique index (cattle_id, tanggal): koreksi = perbarui baris tanggal itu.
+      var rows = await sbFetch('daily_logs?cattle_id=eq.' + encodeURIComponent(cattleId) + '&tanggal=eq.' + encodeURIComponent(tgl),
+        'PATCH', vals, 'return=representation');
+      if (!rows || !rows.length) {
+        throw new Error('Log tanggal ' + tgl + ' sudah ada dan server menolak koreksinya ' +
+          '(perlu policy "demo anon select/update daily_logs", lihat supabase_setup.sql).');
+      }
+    }
+  }
+  // Cadangan untuk sapi lama yang belum punya riwayat log: kirim data terakhir di perangkat.
   async function pushLog(cattleId, cow) {
-    await sbFetch('daily_logs', 'POST', {
-      cattle_id: cattleId,
-      tanggal: todayLocal(),
-      prev_milk_yield_l: cow.prev,
-      dmi_kg: cow.dmi,
-      suhu_c: cow.suhu,
-      kelembapan_pct: cow.rh
-    }, 'return=minimal');
+    await pushLogEntry(cattleId, { tanggal: todayLocal(), prev: cow.prev, dmi: cow.dmi, suhu: cow.suhu, rh: cow.rh });
+  }
+  // Kirim semua log harian yang masih tertunda di perangkat (urut tanggal lama -> baru).
+  async function flushPendingLogs(cow, cattleId) {
+    var pending = (cow.logs || []).filter(function (l) { return !l.synced; }).sort(function (a, b) {
+      return a.tanggal < b.tanggal ? -1 : a.tanggal > b.tanggal ? 1 : (a.at || 0) - (b.at || 0);
+    });
+    for (var i = 0; i < pending.length; i++) {
+      await pushLogEntry(cattleId, pending[i]);
+      pending[i].synced = true;
+      saveCows();
+    }
+    return pending.length;
+  }
+  // Tahap laktasi & umur berubah seiring waktu -> perbarui baris cattle (dibaca backend saat prediksi).
+  async function updateCattleAttrs(cow) {
+    var rows = await sbFetch('cattle?id=eq.' + encodeURIComponent(cow.sbId), 'PATCH',
+      { tahap_laktasi: cow.tahap, usia: cow.usia }, 'return=representation');
+    if (!rows || !rows.length) {
+      throw new Error('Tahap/umur tersimpan di perangkat, tetapi server menolak perubahannya ' +
+        '(perlu policy "demo anon update cattle", lihat supabase_setup.sql).');
+    }
   }
 
   async function callBackend(cattleId) {
@@ -100,7 +137,7 @@
         method: 'POST', headers: headers, body: JSON.stringify({ cattle_id: cattleId }), signal: ctl.signal
       });
       var j = await r.json().catch(function () { return {}; });
-      if (!r.ok) throw new Error('Backend ' + r.status + ': ' + (j.error || ''));
+      if (!r.ok) { var err = new Error('Backend ' + r.status + ': ' + (j.error || '')); err.status = r.status; throw err; }
       return j;
     } catch (e) {
       if (e.name === 'AbortError') throw new Error('Server AI tidak merespons (timeout 45 dtk). Cek apiBase / Cloudflare Tunnel.');
@@ -164,7 +201,7 @@
     var p1 = m.preds[0].vol;
     var drop = cow.prev > 0 ? (cow.prev - p1) / cow.prev * 100 : 0;
     animateNumber($('predBesok'), p1, ' L');
-    $('predDelta').textContent = (drop >= 0 ? '↓ ' : '↑ ') + Math.abs(drop).toFixed(1) + '% dari kemarin';
+    $('predDelta').textContent = (drop >= 0 ? '↓ ' : '↑ ') + Math.abs(drop).toFixed(1) + '% dari produksi terakhir';
     $('alertBox').className = 'alert-box pop' + (m.warn ? '' : ' ok');
     setTimeout(function(){ $('alertBox').classList.remove('pop'); }, 420);
     $('alertIcon').textContent = m.warn ? '⚠️' : '✅';
@@ -202,7 +239,9 @@
     } catch (e) {}
   }
 
-  async function runModelForCow(cow, pushInitialLog) {
+  // Ambil prediksi AI untuk satu sapi. Log yang tertunda dikirim dulu; log TIDAK diduplikasi
+  // saat sapi sekadar dibuka (backend selalu memakai log TERBARU di daily_logs).
+  async function runModelForCow(cow) {
     if (!cow) return null;
     if (!enabled()) {
       setWaitingState(cow, 'Server AI belum dikonfigurasi', 'Isi url, anonKey, dan apiBase di js/supabase-config.js');
@@ -220,8 +259,14 @@
         api.status = 'memprediksi';
         if (!cow.model) setWaitingState(cow, 'Memanggil model AI…');
         var cattleId = await ensureCattle(cow, App.user);
-        if (pushInitialLog) await pushLog(cattleId, cow);     // pastikan ada snapshot input terbaru
-        await callBackend(cattleId);
+        await flushPendingLogs(cow, cattleId);
+        try {
+          await callBackend(cattleId);
+        } catch (e) {
+          if (e.status !== 422) throw e;                    // 422 = server belum punya log untuk sapi ini
+          await pushLog(cattleId, cow);
+          await callBackend(cattleId);
+        }
         var model = await readPredictions(cattleId);
         if (!model) throw new Error('Data prediksi kosong di database (cek tabel predictions & RLS).');
         cow.model = model;
@@ -245,42 +290,49 @@
     return inflight[cow.id];
   }
 
+  // Sapi baru: log awalnya sudah ada di cow.logs (belum terkirim) -> dikirim oleh runModelForCow.
   async function syncAfterSave(cow) {
     if (!cow) return;
-    if (!enabled()) { setWaitingState(cow, 'Server AI belum dikonfigurasi', 'Isi url, anonKey, dan apiBase di js/supabase-config.js'); return; }
-    if (!App.user) { setWaitingState(cow, 'Login diperlukan untuk AI', 'Silakan masuk menggunakan akun terverifikasi'); return; }
-    var api = window.LactaSync;
-    try {
-      api.status = 'menyimpan';
-      setWaitingState(cow, 'Menyimpan log & memprediksi…');
-      var cattleId = await ensureCattle(cow, App.user);
-      await pushLog(cattleId, cow);
-      await runModelForCow(cow, false);
-    } catch (e) {
-      console.warn('[LactaSync] sinkronisasi gagal:', e);
-      api.status = 'gagal'; api.lastError = String((e && e.message) || e);
-      if (!cow.model) setWaitingState(cow, 'Gagal simpan / prediksi AI', api.lastError + ' — ketuk untuk coba lagi');
+    window.LactaSync.status = 'menyimpan';
+    if (enabled() && App.user) setWaitingState(cow, 'Menyimpan log & memprediksi…');
+    await runModelForCow(cow);
+  }
+
+  // Catat log harian untuk sapi yang SUDAH terdaftar -> Supabase daily_logs -> POST /predict.
+  // Melempar Error bila gagal (log tetap aman di perangkat, ditandai belum terkirim).
+  async function submitDailyLog(cow, opts) {
+    if (!enabled()) throw new Error('Server AI belum dikonfigurasi (url/anonKey/apiBase di js/supabase-config.js).');
+    if (!App.user) throw new Error('Login diperlukan untuk menyimpan log.');
+    if (inflight[cow.id]) { try { await inflight[cow.id]; } catch (e) {} }
+    var api = window.LactaSync, note = null;
+    var isNew = !cow.sbId;
+    await ensureCattle(cow, App.user);                       // sapi baru dibuat dengan tahap/umur terbaru
+    if (opts && opts.attrChanged && !isNew) {
+      try { await updateCattleAttrs(cow); } catch (e) { note = e.message; }
     }
+    var model = await runModelForCow(cow);
+    if (!model) throw new Error(api.lastError || 'Prediksi AI gagal.');
+    return { model: model, note: note };
   }
 
   async function refreshCow(cow) {
     if (!cow) return;
     if (cow.model && cow.model.savedAt && (Date.now() - cow.model.savedAt) < 120000) { overlay(cow); return; }
-    await runModelForCow(cow, true);
+    await runModelForCow(cow);
   }
 
   // Ketuk kartu prediksi untuk mencoba lagi saat gagal.
   function retry() {
     var sel = $('cowSelect');
     var cow = sel && typeof cows !== 'undefined' ? cows.find(function (c) { return c.id === sel.value; }) : null;
-    if (cow && window.LactaSync && LactaSync.status === 'gagal') { cow.model = null; runModelForCow(cow, true); }
+    if (cow && window.LactaSync && LactaSync.status === 'gagal') { cow.model = null; runModelForCow(cow); }
   }
   document.addEventListener('DOMContentLoaded', function () {
     ['alertBox', 'card-pred-tap'].forEach(function (id) { var el = $(id); if (el) el.addEventListener('click', retry); });
   });
 
   window.LactaSync = {
-    enabled: enabled, syncAfterSave: syncAfterSave, refreshCow: refreshCow,
+    enabled: enabled, syncAfterSave: syncAfterSave, refreshCow: refreshCow, submitDailyLog: submitDailyLog,
     overlay: overlay, retry: retry, uuid5: uuid5, status: 'idle', lastError: null
   };
 })();

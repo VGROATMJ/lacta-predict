@@ -1,89 +1,61 @@
 # Lacta-Predict
 
-Aplikasi mobile prediksi produksi susu sapi perah (demo alur aplikasi).
-Dibangun dengan HTML + CSS + JavaScript murni, tanpa framework dan tanpa backend.
+Aplikasi web (PWA) prediksi produksi susu sapi perah. Peternak mencatat **log harian per sapi**
+(produksi, pakan DMI, suhu, kelembaban); model Machine Learning di backend memprediksi produksi
+**H+1 s.d. H+3**, memberi **peringatan dini** bila produksi diperkirakan turun, dan mengelompokkan sapi ke
+**segmen performa** (K-Means).
+
+```
+Browser / HP  ──►  Vercel (web statis)
+     ├──►  Supabase: cattle, daily_logs, predictions
+     └──►  Backend Flask (POST /predict) ──► model .joblib (Gradient Boosting + K-Means)
+```
+
+Tidak ada rumus lokal di aplikasi: semua angka prediksi berasal dari model di backend. Bila backend atau
+Supabase tidak terjangkau, aplikasi menampilkan status galat yang jelas, bukan angka palsu.
 
 ## Isi proyek
 
 ```
 lacta-predict/
-├── index.html              # Semua layar (login, verifikasi email, beranda, data ternak, form, hasil, akun)
-├── css/style.css           # Tampilan + mode terang/gelap
-├── js/app.js               # Logika, rumus prediksi, penyimpanan lokal (per akun)
-├── login.html              # Halaman login mandiri (Firebase Auth), redirect ke index.html
-├── js/auth.js              # Firebase Auth: daftar, login, verifikasi email, reset sandi, keluar
-├── js/firebase-config.js   # Konfigurasi proyek Firebase
-├── manifest.webmanifest    # Konfigurasi PWA
-├── sw.js                   # Service worker (offline)
-├── icons/                  # Ikon 192, 512, maskable, favicon
-├── package.json            # Untuk Capacitor (jadi APK)
-├── capacitor.config.json
-└── scripts/copy-www.js
+├── index.html              # semua layar: login, beranda, data ternak, tambah sapi, catat harian, hasil, akun
+├── login.html              # halaman login mandiri (Firebase Auth)
+├── css/style.css           # tampilan + mode terang/gelap + animasi
+├── js/app.js               # UI, data ternak per akun, form Tambah Sapi & Catat Harian
+├── js/supabase-sync.js     # simpan ke Supabase -> panggil POST /predict -> tampilkan hasil
+├── js/supabase-config.js   # url Supabase, kunci anon, apiBase (alamat backend)
+├── js/auth.js, js/firebase-config.js   # Firebase Auth (email + kata sandi)
+├── sw.js, manifest.webmanifest, icons/  # PWA
+├── vercel.json, .vercelignore           # deploy web ke Vercel
+├── scripts/copy-www.js     # menyalin file web ke www/ (dipakai Vercel & Capacitor)
+├── android/                # proyek Capacitor Android (opsional)
+└── lacta-predict-backend/  # training model, API Flask, skema Supabase, analisis untuk dosen
 ```
 
-## Cara 1 - Langsung dipakai (paling cepat)
+## Menjalankan
 
-Buka `index.html` di browser. Untuk fitur install/offline, jalankan lewat server lokal:
+* **Web (utama):** deploy ke Vercel. Langkah lengkap ada di [`PANDUAN_CMD.md`](PANDUAN_CMD.md), bagian 1.
+* **Lokal:** `npx serve . -l 5173`, lalu buka `http://localhost:5173`.
+* **APK Android:** `npm install && npm run cap:sync:android && npm run cap:open:android` (butuh Android Studio).
+* **Backend & model:** lihat [`lacta-predict-backend/README.md`](lacta-predict-backend/README.md).
 
-```
-npx serve . -l 5173
-# atau
-python3 -m http.server 5173
-```
+## Fitur
 
-Buka `http://localhost:5173`, lalu di Chrome HP pilih **Tambahkan ke layar utama**.
+* Login Firebase (email + kata sandi, wajib verifikasi email); data ternak dipisah per akun.
+* **Tambah Sapi**: kelompok genetik (Local/HF50/HF62.5/HF75/HF87.5), umur, tahap laktasi, dan kondisi awal.
+* **Catat Harian** untuk sapi yang sudah terdaftar: 1 log = 1 baris `daily_logs`. Prediksi ikut berubah tiap
+  log baru, tanpa melatih ulang model. Log tetap aman di perangkat saat offline dan dikirim belakangan.
+* Hasil: prediksi besok, tren 3 hari, peringatan dini, alasan prediksi, segmen performa.
 
-## Cara 2 - Online jadi PWA (install di HP, gratis)
+## Model (ringkas)
 
-Upload seluruh isi folder ke hosting HTTPS (Netlify, Vercel, GitHub Pages, Cloudflare Pages).
-PWA hanya bisa di-install lewat HTTPS.
+Dataset `lacta_predict_dataset_clean_v2.csv` (2.250 baris). Regresi Gradient Boosting (300 pohon) dengan
+H+1 MAPE ≈ 10% dan R² ≈ 0,95; H+2/H+3 adalah proyeksi rekursif. K-Means 3 klaster cocok 100% dengan
+`segmen_nama` dataset. Verifikasi manual klaster dan struktur pohon ada di
+`lacta-predict-backend/laporan/` (dibuat dengan `python analisis_model.py`).
 
-## Cara 3 - Jadi APK Android (Capacitor)
+## Catatan
 
-Butuh Node.js 18+ dan Android Studio.
-
-```
-npm install
-npm run cap:add:android
-npm run cap:open:android      # buka di Android Studio, lalu Build > Build APK
-```
-
-Setelah mengubah kode web: `npm run cap:sync`.
-
-Alternatif tanpa coding: upload URL hasil hosting ke https://www.pwabuilder.com
-untuk dapat paket APK/AAB.
-
-## Setup Firebase Authentication (wajib sekali saja)
-
-Di [Firebase Console](https://console.firebase.google.com) proyek `lacta-predict`:
-
-1. **Authentication > Sign-in method**: aktifkan **Email/Password**.
-2. **Authentication > Settings > Authorized domains**: tambahkan domain tempat app di-hosting
-   (mis. `namaapp.netlify.app`). `localhost` sudah ada, dipakai saat uji lokal dan APK Capacitor.
-3. **Authentication > Templates**: ubah bahasa email verifikasi/reset ke Indonesia (opsional).
-4. (Disarankan) Di Google Cloud Console > Credentials, batasi API key ke domain Anda.
-
-Alur akun: Daftar (nama, email, kata sandi min. 8 karakter huruf+angka) -> email verifikasi dikirim ->
-akun **tidak bisa masuk ke aplikasi sebelum email diverifikasi** -> masuk. Tersedia juga kirim ulang
-verifikasi (jeda 60 detik), lupa kata sandi, ganti kata sandi, dan keluar di menu **Akun**.
-
-## Catatan penting
-
-- Prediksi saat ini memakai **rumus sederhana** di `predict()` pada `js/app.js`,
-  bukan model AI/ML. Ganti fungsi itu (atau panggil API model) jika sudah ada model asli.
-- Login memakai **Firebase Auth (email + kata sandi)**; login dengan No. HP belum didukung.
-- Data sapi disimpan di `localStorage` perangkat, **dipisah per akun**. Belum ada sinkronisasi server,
-  dan data hilang jika cache browser dihapus. Karena data lokal, login di sini berfungsi sebagai
-  gerbang akses aplikasi, bukan perlindungan data di server.
-- Akun baru otomatis diberi 3 sapi contoh (bisa dihapus lewat tombol **Hapus** di Data Ternak).
-- Grafik tren memakai proyeksi 3 hari dari rumus yang sama (bukan data historis).
-- Setelah mengubah file yang di-cache, naikkan versi `CACHE` di `sw.js`
-  (sekarang `lacta-predict-v2`) supaya pengguna dapat versi terbaru.
-- Setelah mengubah kode web untuk APK: `npm run cap:sync`.
-
-## Integrasi Supabase + backend AI (opsional)
-
-Folder `lacta-predict-backend/` (di luar `www/`) berisi training model dan API prediksi. Frontend tersambung lewat
-`js/supabase-config.js` (isi URL Supabase, kunci anon, alamat backend) dan `js/supabase-sync.js`. Selama
-`supabase-config.js` masih berisi `YOUR_...`, aplikasi berjalan seperti semula (rumus lokal). Detail: lihat
-`lacta-predict-backend/README.md`. Setelah mengubah file di `js/`, jalankan `npm run cap:sync`.
+* `js/supabase-config.js` hanya boleh berisi kunci **anon** Supabase. Kunci **service_role** hanya di `.env` backend.
+* RLS Supabase masih **mode uji coba** (anon boleh menulis). Perketat sebelum dipakai sungguhan.
+* Setelah mengubah file web untuk APK: `npm run cap:sync:android`. Vercel deploy ulang otomatis setiap `git push`.

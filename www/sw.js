@@ -1,5 +1,5 @@
-// Service worker sederhana: cache semua aset supaya app jalan offline.
-const CACHE = 'lacta-predict-v4';
+// Service worker: file aplikasi diambil dari jaringan dulu (update langsung terasa), cache = cadangan offline.
+const CACHE = 'lacta-predict-v5';
 const ASSETS = [
   './', './index.html', './css/style.css', './js/app.js', './js/auth.js', './js/firebase-config.js', './js/supabase-config.js', './js/supabase-sync.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
@@ -22,13 +22,22 @@ self.addEventListener('fetch', e => {
   const isSdk = url.hostname === SDK_HOST && url.pathname.startsWith('/firebasejs/');
   // Request lain (API Firebase/Google, dll.) langsung ke jaringan, tidak di-cache.
   if (!sameOrigin && !isSdk) return;
+  const save = res => {
+    if (res && (res.ok || res.type === 'opaque')) {
+      const copy = res.clone();
+      caches.open(CACHE).then(c => c.put(e.request, copy));
+    }
+    return res;
+  };
+  // SDK Firebase (berversi, tidak berubah): cache dulu.
+  if (isSdk) {
+    e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(save)));
+    return;
+  }
+  // File aplikasi: JARINGAN dulu agar deploy baru (Vercel) langsung terpakai; cache hanya saat offline.
   e.respondWith(
-    caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
-      if (res && (res.ok || res.type === 'opaque')) {
-        const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, copy));
-      }
-      return res;
-    }).catch(() => e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error()))
+    fetch(e.request).then(save).catch(() =>
+      caches.match(e.request).then(hit => hit ||
+        (e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error())))
   );
 });

@@ -189,9 +189,10 @@ function renderList(){
     return `<div class="cow-item" style="animation-delay:${i*40}ms" onclick="selectCow(${i})">
       <div style="flex:1;min-width:0"><div class="ci-name">${escapeHtml(c.nama)}</div><div class="ci-sub">${escapeHtml(c.genetic_group||c.ras)} · ${escapeHtml(c.kandang)} · ${beef?'Sapi potong':'Sapi perah'}</div></div>
       <div class="ci-badge ${cls}">${status}</div>
+      ${beef ? '' : `<button type="button" class="ci-log" aria-label="Catat log harian ${escapeHtml(c.nama)}" onclick="event.stopPropagation();openLog('${escapeHtml(c.id)}')">+ Catat</button>`}
       <button type="button" class="ci-del" aria-label="Hapus ${escapeHtml(c.nama)}" onclick="event.stopPropagation();deleteCow(${i})">Hapus</button>
     </div>`;
-  }).join('') + `<div class="hint" style="margin-top:6px">Tap salah satu sapi untuk lihat prediksi AI-nya, atau "+ Tambah Sapi" untuk mencatat sapi baru.</div>`;
+  }).join('') + `<div class="hint" style="margin-top:6px">Tap sapi untuk lihat prediksi AI-nya. Tekan "+ Catat" setiap hari untuk mengisi log harian (produksi, pakan, suhu, kelembaban) agar prediksinya ikut diperbarui.</div>`;
 }
 
 function deleteCow(i){
@@ -259,16 +260,16 @@ function submitForm(){
   const rh   = parseFloat(document.getElementById('f-rh').value);
 
   if(!nama || [usia,prev,dmi,suhu,rh].some(v=>isNaN(v))){
-    alert('Lengkapi nama sapi, umur, produksi kemarin, pakan (DMI), suhu, dan kelembaban kandang.');
+    alert('Lengkapi nama sapi, umur, produksi susu hari ini, pakan (DMI), suhu, dan kelembaban kandang.');
     return;
   }
   if(!(usia>0 && usia<=200)){ alert('Umur sapi harus 1–200 bulan.'); return; }
-  if(!(prev>=0 && prev<=50)){ alert('Produksi susu kemarin tidak wajar (0–50 L).'); return; }
-  if(!(dmi>0 && dmi<=50)){ alert('Pakan (DMI) harus lebih dari 0 dan maksimal 50 kg.'); return; }
-  if(!(suhu>=10 && suhu<=50)){ alert('Suhu kandang antara 10–50 °C.'); return; }
-  if(!(rh>=0 && rh<=100)){ alert('Kelembaban kandang antara 0–100 %.'); return; }
+  const err = validateDaily({prev, dmi, suhu, rh});
+  if(err){ alert(err); return; }
 
-  const cow = {id:cuid(), nama, kategori, ras, genetic_group:ras, kandang, usia, tahap, prev, dmi, suhu, rh};
+  // Data kondisi saat didaftarkan = log harian pertama (dikirim ke daily_logs saat sinkron).
+  const first = {tanggal:todayISO(), prev, dmi, suhu, rh, synced:false, at:Date.now()};
+  const cow = {id:cuid(), nama, kategori, ras, genetic_group:ras, kandang, usia, tahap, prev, dmi, suhu, rh, logs:[first]};
   cows.push(cow);
   saveCows();
   fillSelect();
@@ -276,6 +277,152 @@ function submitForm(){
   renderCowAI(cow);
   go('s-detail');
   if(window.LactaSync) LactaSync.syncAfterSave(cow); // simpan ke Supabase -> backend AI -> tampilkan hasil
+}
+
+// ===================== CATAT LOG HARIAN (sapi yang sudah terdaftar) =====================
+// Satu log = kondisi sapi pada satu tanggal. Disimpan ke Supabase `daily_logs`, lalu backend
+// memprediksi produksi H+1..H+3 dari log TERBARU. Model tidak perlu dilatih ulang tiap hari.
+const DATA_RANGE = {             // rentang dataset lacta_predict_dataset_clean_v2.csv (lihat laporan/)
+  prev:[0.25,12.35,'Produksi susu','L'], dmi:[3.99,15.97,'Pakan DMI','kg'],
+  suhu:[20,33.6,'Suhu','°C'],            rh:[60,84.9,'Kelembaban','%']
+};
+let logCowId = null;
+
+function todayISO(){
+  const d = new Date(), p = n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
+}
+function fmtDate(iso){
+  const [y,m,d] = String(iso).split('-').map(Number);
+  if(!y) return iso;
+  return new Date(y, m-1, d).toLocaleDateString('id-ID', {weekday:'short', day:'numeric', month:'short'});
+}
+// Validasi keras (ditolak). Kembalikan pesan galat atau '' bila valid.
+function validateDaily(v){
+  if([v.prev,v.dmi,v.suhu,v.rh].some(x=>typeof x!=='number' || isNaN(x))) return 'Lengkapi produksi susu, pakan (DMI), suhu, dan kelembaban.';
+  if(!(v.prev>=0 && v.prev<=50)) return 'Produksi susu tidak wajar (0–50 L).';
+  if(!(v.dmi>0 && v.dmi<=50)) return 'Pakan (DMI) harus lebih dari 0 dan maksimal 50 kg.';
+  if(!(v.suhu>=10 && v.suhu<=50)) return 'Suhu kandang antara 10–50 °C.';
+  if(!(v.rh>=0 && v.rh<=100)) return 'Kelembaban kandang antara 0–100 %.';
+  if(v.tanggal !== undefined){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(v.tanggal)) return 'Isi tanggal log.';
+    if(v.tanggal > todayISO()) return 'Tanggal log tidak boleh di masa depan.';
+  }
+  if(v.usia !== undefined && !(v.usia>0 && v.usia<=200)) return 'Umur sapi harus 1–200 bulan.';
+  return '';
+}
+// Peringatan lunak: nilai di luar rentang data latih -> model berekstrapolasi.
+function rangeWarnings(v){
+  return Object.keys(DATA_RANGE).filter(k=>isFinite(v[k]) && (v[k]<DATA_RANGE[k][0] || v[k]>DATA_RANGE[k][1]))
+    .map(k=>{ const [lo,hi,name,u]=DATA_RANGE[k]; return `${name} ${fmt1(v[k])} ${u} di luar rentang data latih (${fmt1(lo)}–${fmt1(hi)} ${u})`; });
+}
+function sortLogs(cow){
+  cow.logs = (cow.logs||[]).sort((a,b)=> a.tanggal<b.tanggal ? 1 : a.tanggal>b.tanggal ? -1 : (b.at||0)-(a.at||0));
+  return cow.logs;
+}
+function readLogForm(){
+  const num = id=>{ const s=String(document.getElementById(id).value).trim().replace(',', '.'); return s==='' ? NaN : parseFloat(s); };
+  return {
+    tanggal: document.getElementById('l-tanggal').value,
+    prev: num('l-prev'), dmi: num('l-pakan'), suhu: num('l-suhu'), rh: num('l-rh'),
+    tahap: document.getElementById('l-tahap').value, usia: num('l-usia')
+  };
+}
+function showLogMsg(text, kind){
+  const el = document.getElementById('logMsg');
+  el.hidden = !text; el.className = 'msg' + (kind ? ' '+kind : ''); el.textContent = text || '';
+}
+
+function openLog(id){
+  fillSelect();
+  const sel = document.getElementById('cowSelect');
+  const cow = cows.find(c=>c.id===(id || sel.value));
+  if(!cow){ alert('Pilih sapi perah dulu di Data Ternak.'); return; }
+  if((cow.kategori||'perah')==='potong'){ alert('Sapi potong tidak masuk prediksi produksi susu.'); return; }
+  logCowId = cow.id;
+  sel.value = cow.id;
+  document.getElementById('logCowMeta').textContent = cow.nama + ' (' + (cow.genetic_group||cow.ras) + ') · ' + cow.kandang;
+  const t = document.getElementById('l-tanggal');
+  t.max = todayISO(); t.value = todayISO();
+  // Nilai terakhir ditampilkan sebagai petunjuk (placeholder), bukan diisi otomatis,
+  // supaya data kemarin tidak terkirim ulang tanpa sengaja.
+  const last = sortLogs(cow)[0] || cow;
+  [['l-prev',last.prev,'L'],['l-pakan',last.dmi,'kg'],['l-suhu',last.suhu,'°C'],['l-rh',last.rh,'%']].forEach(([id,v,u])=>{
+    const el = document.getElementById(id); el.value = '';
+    el.placeholder = isFinite(v) && v>0 ? 'terakhir: '+fmt1(v)+' '+u : '';
+  });
+  document.getElementById('l-tahap').value = cow.tahap && cow.tahap!=='-' ? cow.tahap : 'Tengah';
+  document.getElementById('l-usia').value = cow.usia || '';
+  showLogMsg('');
+  previewLog();
+  renderLogHistory(cow);
+  go('s-log');
+}
+
+// Pratinjau fitur turunan yang akan dihitung backend (THI & efisiensi pakan).
+function previewLog(){
+  const v = readLogForm();
+  const el = document.getElementById('logPreview');
+  const parts = [];
+  const thi = thiOf(v.suhu, v.rh);
+  if(isFinite(thi)) parts.push(`THI <b>${thi.toFixed(1).replace('.', ',')}</b> ${thi>72?'(tekanan panas)':'(nyaman)'}`);
+  if(isFinite(v.prev) && v.dmi>0) parts.push(`efisiensi pakan <b>${(v.prev/v.dmi).toFixed(2).replace('.', ',')} L/kg</b>`);
+  const warns = rangeWarnings(v);
+  el.innerHTML = (parts.length ? 'Dihitung untuk model: ' + parts.join(' · ') : 'Isi data untuk melihat THI & efisiensi pakan.')
+    + (warns.length ? `<div class="log-warn">⚠️ ${warns.map(escapeHtml).join('<br>⚠️ ')}. Prediksi tetap dihitung, tetapi kurang akurat.</div>` : '');
+}
+
+function renderLogHistory(cow){
+  const wrap = document.getElementById('logHistory');
+  const logs = sortLogs(cow).slice(0, 14);
+  if(!logs.length){
+    wrap.innerHTML = '<div class="hint">Belum ada log di perangkat ini.</div>';
+    return;
+  }
+  wrap.innerHTML = logs.map((l,i)=>`<div class="log-row" style="animation-delay:${i*30}ms">
+      <div class="lr-date">${escapeHtml(fmtDate(l.tanggal))}</div>
+      <div class="lr-vals"><b>${fmt1(l.prev)} L</b> · DMI ${fmt1(l.dmi)} kg · ${fmt1(l.suhu)}°C / ${fmt1(l.rh)}%</div>
+      <div class="ci-badge ${l.synced?'badge-good':'badge-warn'}">${l.synced?'Terkirim':'Belum terkirim'}</div>
+    </div>`).join('');
+}
+
+async function submitLog(){
+  const cow = cows.find(c=>c.id===logCowId);
+  if(!cow){ go('s-ternak'); return; }
+  const v = readLogForm();
+  const err = validateDaily(v);
+  if(err){ showLogMsg(err, 'err'); return; }
+
+  // Simpan di perangkat dulu (aman bila sinyal hilang). Tanggal sama = koreksi (yang terbaru dipakai).
+  const entry = {tanggal:v.tanggal, prev:v.prev, dmi:v.dmi, suhu:v.suhu, rh:v.rh, synced:false, at:Date.now()};
+  cow.logs = (cow.logs||[]).filter(l=>!(l.tanggal===v.tanggal && !l.synced));
+  cow.logs.push(entry);
+  const latest = sortLogs(cow)[0];
+  Object.assign(cow, {prev:latest.prev, dmi:latest.dmi, suhu:latest.suhu, rh:latest.rh});
+  const attrChanged = v.tahap!==cow.tahap || v.usia!==Number(cow.usia);
+  cow.tahap = v.tahap; cow.usia = v.usia;
+  cow.model = null;                              // prediksi lama sudah tidak berlaku
+  if(cow.logs.length > 60) cow.logs.length = 60;
+  saveCows();
+  renderLogHistory(cow);
+
+  const btn = document.getElementById('logSubmit');
+  btn.disabled = true;
+  showLogMsg('Menyimpan log ke Supabase & memanggil model AI…');
+  try{
+    if(!window.LactaSync) throw new Error('Modul sinkronisasi tidak termuat.');
+    const res = await LactaSync.submitDailyLog(cow, {attrChanged});
+    renderLogHistory(cow);
+    if(res.note) alert(res.note);
+    document.getElementById('cowSelect').value = cow.id;
+    go('s-detail');
+  }catch(e){
+    renderLogHistory(cow);
+    showLogMsg('Log tersimpan di perangkat, tetapi belum terkirim/diprediksi: ' + ((e && e.message) || e) +
+      ' — tekan "Simpan Log" lagi untuk mengirim ulang.', 'err');
+  }finally{
+    btn.disabled = false;
+  }
 }
 
 // Data ternak baru dimuat setelah login (lihat App.onSignedIn di atas dan js/auth.js).

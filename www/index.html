@@ -166,7 +166,7 @@
         </select>
       </div>
       <div>
-        <label>Produksi Susu Kemarin (L)</label>
+        <label>Produksi Susu Hari Ini (L)</label>
         <input id="f-prev" type="number" placeholder="mis. 6.5" step="0.1">
       </div>
       <div>
@@ -186,6 +186,60 @@
 
     <button class="btn btn-primary" onclick="submitForm()">Simpan &amp; Prediksi AI</button>
     <button class="btn btn-outline" onclick="go('s-ternak')">Batal</button>
+  </div>
+
+  <!-- LAYAR CATAT LOG HARIAN (sapi yang sudah terdaftar) -->
+  <div class="screen" id="s-log">
+    <div class="topbar"><span class="back" onclick="go('s-detail')">‹ Kembali</span></div>
+    <h2 class="title">Catat Harian</h2>
+    <div class="desc" id="logCowMeta">-</div>
+
+    <label for="l-tanggal">Tanggal</label>
+    <input id="l-tanggal" type="date">
+    <div class="form-grid">
+      <div>
+        <label for="l-prev">Produksi Susu Hari Ini (L)</label>
+        <input id="l-prev" type="number" inputmode="decimal" step="0.1" min="0" oninput="previewLog()">
+      </div>
+      <div>
+        <label for="l-pakan">Pakan / DMI (kg)</label>
+        <input id="l-pakan" type="number" inputmode="decimal" step="0.1" min="0" oninput="previewLog()">
+      </div>
+      <div>
+        <label for="l-suhu">Suhu Kandang (°C)</label>
+        <input id="l-suhu" type="number" inputmode="decimal" step="0.1" oninput="previewLog()">
+      </div>
+      <div>
+        <label for="l-rh">Kelembaban (%)</label>
+        <input id="l-rh" type="number" inputmode="decimal" step="0.1" min="0" max="100" oninput="previewLog()">
+      </div>
+      <div>
+        <label for="l-tahap">Tahap Laktasi</label>
+        <select id="l-tahap">
+          <option value="Awal">Awal</option>
+          <option value="Tengah">Tengah</option>
+          <option value="Akhir">Akhir</option>
+        </select>
+      </div>
+      <div>
+        <label for="l-usia">Umur (bulan)</label>
+        <input id="l-usia" type="number" inputmode="numeric" step="1" min="1" max="200">
+      </div>
+    </div>
+    <div class="footnote" id="logPreview">-</div>
+    <div class="msg" id="logMsg" role="alert" hidden></div>
+    <button class="btn btn-primary" id="logSubmit" type="button" onclick="submitLog()">Simpan Log &amp; Prediksi AI</button>
+    <div class="hint">Model memakai log <b>terbaru</b> untuk memprediksi produksi besok (H+1) s.d. H+3. Mencatat ulang tanggal yang sama = koreksi.</div>
+
+    <h3 class="section-h">Riwayat Log</h3>
+    <div id="logHistory"></div>
+
+    <div class="navbar">
+      <div class="ni" onclick="go('s-dash')">Beranda</div>
+      <div class="ni on" onclick="go('s-ternak')">Data Ternak</div>
+      <div class="ni" onclick="go('s-detail')">Prediksi</div>
+      <div class="ni" onclick="go('s-akun')">Akun</div>
+    </div>
   </div>
 
   <!-- LAYAR HASIL PREDIKSI -->
@@ -215,6 +269,8 @@
         <div style="font-size:11px;color:var(--muted)">Segmentasi K-Means</div>
       </div>
     </div>
+
+    <button class="btn btn-primary" type="button" onclick="openLog()">+ Catat Log Harian</button>
 
     <div class="footnote">Prediksi adalah estimasi, keputusan tetap di tangan peternak.</div>
 

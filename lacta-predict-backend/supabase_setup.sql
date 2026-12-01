@@ -104,5 +104,17 @@ create policy "demo anon insert daily_logs"  on public.daily_logs  for insert to
 create policy "demo anon select predictions" on public.predictions for select to anon using (true);
 -- Backend memakai service_role key sehingga melewati RLS (tidak butuh policy).
 
+-- Fitur "Catat Harian" di aplikasi:
+--  * update cattle   -> tahap laktasi & umur sapi bisa diperbarui dari form log harian.
+--  * select/update daily_logs -> hanya diperlukan bila unique index (cattle_id, tanggal) di bawah
+--    diaktifkan: mencatat ulang tanggal yang sama menjadi koreksi (UPDATE), bukan baris baru.
+-- Tanpa policy ini aplikasi tetap jalan; ia hanya menampilkan pesan bahwa perubahan ditolak server.
+drop policy if exists "demo anon update cattle"      on public.cattle;
+drop policy if exists "demo anon select daily_logs"  on public.daily_logs;
+drop policy if exists "demo anon update daily_logs"  on public.daily_logs;
+create policy "demo anon update cattle"      on public.cattle      for update to anon using (true) with check (true);
+create policy "demo anon select daily_logs"  on public.daily_logs  for select to anon using (true);
+create policy "demo anon update daily_logs"  on public.daily_logs  for update to anon using (true) with check (true);
+
 -- 3) (Opsional) cegah log ganda untuk sapi & tanggal yang sama:
 -- create unique index if not exists daily_logs_cattle_tanggal_uq on public.daily_logs (cattle_id, tanggal);
