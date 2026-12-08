@@ -14,8 +14,20 @@ lacta-predict-backend/
 ├── requirements.txt  .env.example
 ├── data/lacta_predict_dataset_clean_v2.csv   # dataset acuan (2.250 baris)
 ├── models/*.joblib, metrics.json             # model hasil training
+├── analisis_model.py                          # cek manual K-Means + pohon Gradient Boosting + format input
+├── laporan/                                   # hasil analisis_model.py (markdown + gambar, bahan ke dosen)
 └── tests/test_api.py                          # 17 tes (tanpa jaringan)
 ```
+
+## Analisis untuk dosen
+
+`python analisis_model.py` (butuh `pip install matplotlib` untuk gambar) menulis ke `laporan/`:
+* `1_kmeans_cek_manual.md`: rentang angka tiap segmen, centroid, cek kewajaran otomatis, kecocokan dengan `segmen_nama`.
+* `2_gbr_pohon_keputusan.md`: pohon ke-1 (`export_text`, ambang satuan asli) + cek tiap daun ke data training,
+  bukti penjumlahan 300 pohon = output model, importance, uji what-if, dan pohon penjelas (surrogate).
+* `3_format_input_model.md`: format input dari app → `daily_logs` → 9 fitur → 15 angka yang masuk pohon.
+
+Hanya membaca CSV dan `models/*.joblib`: tidak menyalakan server dan tidak menyentuh Supabase/`.env`.
 
 ## Jalankan (Windows CMD)
 

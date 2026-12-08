@@ -1,0 +1,33 @@
+# Render Blueprint: backend AI Lacta-Predict (Flask + model .joblib).
+# Dashboard Render -> New -> Blueprint -> pilih repo ini. Frontend tetap di Vercel.
+services:
+  - type: web
+    name: lacta-predict-api
+    runtime: python
+    plan: free
+    region: singapore
+    rootDir: lacta-predict-backend
+    buildCommand: pip install -r requirements.txt
+    # 1 worker cukup untuk RAM 512 MB paket gratis; timeout longgar untuk panggilan Supabase/Firebase.
+    startCommand: gunicorn app:app --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.4            # samakan dengan Python tempat model dilatih
+      # --- nilai publik (sudah ada juga di frontend) ---
+      - key: SUPABASE_URL
+        value: https://plswweswcbclgnuoomgq.supabase.co
+      - key: FIREBASE_PROJECT_ID
+        value: lacta-predict
+      - key: REQUIRE_AUTH
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        value: "*"               # web Vercel + APK Capacitor (https://localhost)
+      - key: PERINGATAN_FORMAT
+        value: bool
+      # --- rahasia: diisi manual di dashboard, TIDAK ditulis di repo ---
+      - key: SUPABASE_KEY        # kunci service_role (salin dari lacta-predict-backend/.env)
+        sync: false
+      - key: ADMIN_TOKEN         # dibuat acak oleh Render
+        generateValue: true

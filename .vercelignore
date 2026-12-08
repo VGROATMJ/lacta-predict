@@ -1,0 +1,15 @@
+# Yang diunggah ke Vercel hanya file web. Backend (termasuk .env berisi kunci service_role)
+# dan proyek native TIDAK boleh ikut.
+lacta-predict-backend/
+android/
+ios/
+node_modules/
+login-lama/
+login.htm/
+*.zip
+*.apk
+*.ipa
+.env
+*.env
+codemagic.yaml
+capacitor.config.json.txt
